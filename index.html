@@ -10,6 +10,7 @@
 <link rel="preload" href="./assets/jost.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="./style.css">
 <script type="module" src="./scene.js"></script>
+<script type="module" src="./sound.js"></script>
 </head>
 <body>
 <canvas id="scene" aria-hidden="true"></canvas>
@@ -20,6 +21,12 @@
   </h1>
   <a href="mailto:hello@stillandmeasure.com">hello@stillandmeasure.com</a>
 </main>
-<footer><p>Coming Soon</p></footer>
+<footer>
+  <p>Coming Soon</p>
+  <div class="sound">
+    <p class="credit" hidden><a href="https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100860">Avec Soin</a> <span>by Kevin MacLeod</span> <span><a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited</span></p>
+    <button type="button" aria-pressed="false"><i aria-hidden="true"></i>Sound<span aria-hidden="true"> <b>off</b></span></button>
+  </div>
+</footer>
 </body>
 </html>
