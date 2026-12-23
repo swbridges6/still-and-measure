@@ -4,10 +4,12 @@ const canvas = document.getElementById('scene');
 const root = document.documentElement;
 const q = new URLSearchParams(location.hostname === 'localhost' ? location.search : '') /* test hooks, local only */;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const FULL = 1.52, START = 0.62, FILL = 15;
+const FULL = 1.52, EMPTY = 0.36;
+/* one measured pour, in seconds: the stream lands, thins, breaks; the drink is left to settle; the light goes down on it */
+const LAND = 1.5, THIN = 11.4, BREAK = 14.4, DRIPS = [15.0, 15.9, 17.3], DIM = 27.0, DARK = 29.0, CYCLE = 29.4, FALL = 0.72;
 const TAU = Math.PI * 2;
 
-/* no usable graphics hardware: play the same pour from film, over the finished photograph */
+/* no usable graphics hardware: play the same pour from film, over a photograph of the finished drink */
 function fallback() {
   if (root.classList.contains('still')) return;
   root.classList.add('still');
@@ -81,15 +83,22 @@ function start() {
   let seed = 7;
   const R = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const rr = (a, b) => a + (b - a) * R();
-  let T = 0, level = START, pour = 0;
+  const ease = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const width = (c) => (0.72 + 0.28 * ease(LAND - 0.7, LAND + 0.8, c)) * (1 - 0.70 * ease(THIN, BREAK, c));
+  /* the level is the pour, added up: a stream half as wide fills a quarter as fast, and when it ends the drink stops rising */
+  const filled = new Float32Array(1025);
+  for (let i = 1; i < 1025; i++) { const c = LAND + (BREAK + FALL * 0.6 - LAND) * i / 1024, tail = 1 - ease(BREAK, BREAK + FALL, c); filled[i] = filled[i - 1] + width(c) ** 2 * tail * ease(LAND, LAND + 0.5, c); }
+  const levelAt = (c) => { const x = Math.min(1, Math.max(0, (c - LAND) / (BREAK + FALL * 0.6 - LAND))) * 1024, i = Math.min(1023, Math.floor(x)); return EMPTY + (FULL - EMPTY) * (filled[i] + (filled[i + 1] - filled[i]) * (x - i)) / filled[1024]; };
+  const fallAt = (t) => 3.7 - 1.3 * t - 2.6 * t * t; /* height of something let go above the frame */
+  let T = 0, C = 0, level = EMPTY, pour = 0, stir = 0, cut = [9, 9], rip = [9, 0];
   const hit = [-0.24, 0.10];
   const wallR = (y) => 0.922 + 0.05 * (y - 1);
 
   const bub = Array.from({ length: NB }, (_, i) => ({ jet: i < 66, x: 0, y: -9, z: 0, vx: 0, vy: 0, vz: 0, r: 0.01, life: 0, up: 0, wait: R() * 2.2, ph: R() * TAU }));
   const nests = Array.from({ length: 11 }, () => { const a = R() * TAU, d = Math.sqrt(R()) * 0.72; return [Math.cos(a) * d, Math.sin(a) * d]; });
   const born = (b, i) => {
-    b.up = 0; b.ph = R() * TAU;
-    if (b.jet) {
+    b.up = 0; b.ph = R() * TAU; b.now = b.jet && stir > 0.35;
+    if (b.now) {
       const a = R() * TAU, d = R() * 0.05;
       b.x = hit[0] + Math.cos(a) * d; b.z = hit[1] + Math.sin(a) * d; b.y = level - rr(0.02, 0.12);
       b.vx = Math.cos(a) * rr(0.03, 0.40); b.vz = Math.sin(a) * rr(0.03, 0.40); b.vy = -rr(0.7, 2.7);
@@ -98,20 +107,30 @@ function start() {
       const n = nests[i % nests.length];
       b.x = n[0]; b.z = n[1]; b.y = 0.36; b.vx = b.vz = 0; b.vy = 0.05; b.r = rr(0.006, 0.010);
     }
-    b.life = b.jet ? rr(0.05, 0.7) : rr(0.2, 1.4);
+    b.life = b.now ? rr(0.05, 0.7) : rr(0.2, 1.4);
   };
   const drops = Array.from({ length: ND }, () => ({ x: 0, y: -9, z: 0, vx: 0, vy: 0, vz: 0, r: 0, wait: R() * 1.5 }));
+
+  const splash = (d, k) => {
+    const a = R() * TAU, v = rr(0.12, 0.42);
+    d.wait = 0; d.fall = 0; d.x = hit[0] + Math.cos(a) * 0.09; d.z = hit[1] + Math.sin(a) * 0.09; d.y = level + 0.03;
+    d.vx = Math.cos(a) * v; d.vz = Math.sin(a) * v; d.vy = rr(0.5, 1.28) * k; d.r = (0.006 + 0.013 * R() * R()) * (0.5 + 0.5 * k);
+  };
+  const reset = () => {
+    C = 0; level = EMPTY; pour = stir = 0; rip = [9, 0]; fresh = true;
+    bub.forEach((b) => { b.y = -9; b.up = 0; b.wait = R() * 1.5; }); drops.forEach((d) => { d.r = 0; d.fall = 0; d.wait = R() * 1.5; });
+  };
 
   const sim = (dt) => {
     const g = 3.1;
     bub.forEach((b, i) => {
-      if (b.wait > 0) { b.wait -= dt; if (b.wait <= 0) { if (b.jet && pour < 0.5) b.wait = 0.4; else born(b, i); } return; }
+      if (b.wait > 0) { b.wait -= dt; if (b.wait <= 0) { if (level < 0.62 && !(b.jet && stir > 0.35)) b.wait = 0.3; else if (b.jet && stir <= 0.35 && i % 3) b.wait = 0.5; else born(b, i); } return; }
       if (!b.up) {
-        const rise = 0.20 + 9.5 * b.r, k = Math.exp(-dt * (b.jet ? 2.7 : 6));
+        const rise = 0.20 + 9.5 * b.r, k = Math.exp(-dt * (b.now ? 2.7 : 6));
         b.vy = rise + (b.vy - rise) * k; b.vx *= k; b.vz *= k;
         const s = 0.09 * Math.sin(T * 5.2 + b.ph) , c = 0.09 * Math.cos(T * 4.6 + b.ph * 1.7);
         b.x += (b.vx + s) * dt; b.y += b.vy * dt; b.z += (b.vz + c) * dt;
-        if (!b.jet) b.r += dt * 0.0022;
+        if (!b.now) b.r += dt * 0.0022;
         const d = Math.hypot(b.x, b.z), m = wallR(b.y) - b.r - 0.01;
         if (d > m) { b.x *= m / d; b.z *= m / d; }
         if (b.y < 0.37) { b.y = 0.37; b.vy = Math.abs(b.vy) * 0.2; }
@@ -120,17 +139,19 @@ function start() {
         b.life -= dt; const k = Math.exp(-dt * 1.3); b.vx *= k; b.vz *= k; b.x += b.vx * dt; b.z += b.vz * dt;
         b.y = level - b.r * 0.75 + 0.004 * Math.sin(T * 6 + b.ph);
         const d = Math.hypot(b.x, b.z), m = wallR(b.y) - b.r - 0.004; if (d > m) { b.x *= m / d; b.z *= m / d; }
-        if (b.life < 0) { b.y = -9; b.wait = b.jet ? rr(0.0, 0.12) : rr(0.05, 1.1); }
+        if (b.life < 0) { b.y = -9; b.wait = b.now ? rr(0.0, 0.12) : rr(0.05, 1.1) * (2 - stir); }
       }
     });
     drops.forEach((d) => {
       if (d.wait > 0) {
         d.wait -= dt; d.r = 0;
-        if (d.wait <= 0 && pour > 0.8) {
-          const a = R() * TAU, v = rr(0.12, 0.42);
-          d.x = hit[0] + Math.cos(a) * 0.09; d.z = hit[1] + Math.sin(a) * 0.09; d.y = level + 0.03;
-          d.vx = Math.cos(a) * v; d.vz = Math.sin(a) * v; d.vy = rr(0.5, 1.28); d.r = 0.006 + 0.013 * R() * R();
-        } else if (d.wait <= 0) d.wait = 0.3;
+        if (d.wait <= 0 && stir > 0.8 && pour > 0.6) splash(d, pour);
+        else if (d.wait <= 0) d.wait = 0.3;
+        return;
+      }
+      if (d.fall) { /* one of the last drops */
+        d.t += dt; d.y = fallAt(d.t);
+        if (d.y < level) { rip = [0, d.fall]; d.r = 0; const k = d.fall; d.fall = 0; d.wait = 2; splash(drops[4], 0.75 * k); splash(drops[5], 0.6 * k); }
         return;
       }
       d.vy -= g * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
@@ -210,7 +231,7 @@ function start() {
   const tex = (o, n, t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(U(o, n), i); };
   const tri = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
   const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
-  let frame = 0, flip = 0, fade = 0;
+  let frame = 0, flip = 0, fade = 0, dim = 0;
 
   const draw = (alpha) => {
     const c = camera(), s = progs.scene;
@@ -230,7 +251,7 @@ function start() {
     gl.uniform2f(U(s, 'uJit'), jx, jy);
     gl.uniform2f(U(s, 'uShift'), c.sh[0], c.sh[1]); gl.uniform1f(U(s, 'uFoc'), c.foc);
     gl.uniform3fv(U(s, 'uEye'), c.eye); gl.uniform3fv(U(s, 'uR'), c.Rr); gl.uniform3fv(U(s, 'uU'), c.Up); gl.uniform3fv(U(s, 'uF'), c.F);
-    gl.uniform1f(U(s, 'uT'), T); gl.uniform1f(U(s, 'uLevel'), level); gl.uniform1f(U(s, 'uPour'), pour); gl.uniform1f(U(s, 'uSeed'), (frame % 64) * 0.618);
+    gl.uniform1f(U(s, 'uT'), T); gl.uniform1f(U(s, 'uLevel'), level); gl.uniform1f(U(s, 'uPour'), pour); gl.uniform2fv(U(s, 'uCut'), cut); gl.uniform3f(U(s, 'uRip'), rip[0], rip[1], stir); gl.uniform1f(U(s, 'uSeed'), (frame % 64) * 0.618);
     gl.uniform2fv(U(s, 'uHit'), hit);
     gl.uniform4fv(U(s, 'uBub'), bubA); gl.uniform4fv(U(s, 'uDrop'), dropA);
     gl.uniform3fv(U(s, 'uIceP'), iceP); gl.uniform3fv(U(s, 'uIceB'), iceB); gl.uniformMatrix3fv(U(s, 'uIceM'), false, iceM);
@@ -251,19 +272,25 @@ function start() {
 
     const p = progs.post, ar = canvas.width / canvas.height;
     pass(p, null, canvas.width, canvas.height); tex(p, 'uC', h1.t, 0); tex(p, 'uB1', b1[1].t, 1); tex(p, 'uB2', b2[1].t, 2);
-    gl.uniform2f(U(p, 'uRes'), canvas.width, canvas.height); gl.uniform1f(U(p, 'uT'), T); gl.uniform1f(U(p, 'uFade'), fade);
+    gl.uniform2f(U(p, 'uRes'), canvas.width, canvas.height); gl.uniform1f(U(p, 'uT'), T); gl.uniform1f(U(p, 'uFade'), fade * dim);
     gl.uniform2f(U(p, 'uGl'), 0.5 + c.sh[0] / ar / 2, 0.5 + c.sh[1] / 2); tri();
     frame++;
   };
 
   const advance = (dt) => {
-    T += dt;
-    pour = Math.min(1, Math.max(0, (T - 0.2) / 0.9));
-    const u = Math.min(1, T / FILL), e = 1 - Math.pow(1 - u, 2.1);
-    level = START + (FULL - START) * e;
+    const was = C; T += dt; C += dt;
+    if (C >= CYCLE) { reset(); return; }
+    pour = C < LAND - FALL || C > BREAK + FALL + 0.35 ? 0 : width(C);
+    cut = [C < LAND + 0.4 ? fallAt(C - (LAND - FALL)) : -9, C > BREAK ? fallAt(C - BREAK) + 0.6 : 99];
+    level = levelAt(C);
+    const want = C > LAND && C < BREAK + 0.3 ? Math.min(1, pour * 1.25) : 0;
+    stir += (want - stir) * (1 - Math.exp(-dt * (want > stir ? 5 : 1.1)));
+    rip[0] += dt; if (rip[0] > 5) rip[1] = 0;
+    DRIPS.forEach((t, i) => { if (was < t && C >= t) Object.assign(drops[i], { fall: 1 - i * 0.18, t: 0, wait: 0, x: hit[0] + 0.012 * i, z: hit[1], y: 3.7, r: 0.034 - i * 0.004 }); });
+    dim = ease(0, 1.5, C) * (1 - ease(DIM, DARK, C));
     sim(dt);
   };
-  const settle = (t) => { while (T < t) advance(1 / 60); };
+  const settle = (t) => { while (C < t) advance(1 / 60); };
 
   /* ---------- loop, with resolution that follows the device ---------- */
   let last = 0, raf = 0, acc = 0, n = 0, ceil = 1.0, slow = 0;
@@ -280,7 +307,7 @@ function start() {
       if (ms > 21) { ceil = Math.min(ceil, scale * 0.97); next = Math.max(0.27, scale * Math.max(0.6, Math.sqrt(17 / ms))); }
       else if (scale * 1.12 <= ceil) next = scale * 1.12;
       if (Math.abs(next - scale) > 0.004) { scale = next; trace(); }
-      /* a machine with no real graphics hardware gets the finished photograph instead */
+      /* a machine with no real graphics hardware gets the film instead */
       else if (ms > 110 && ++slow > 1) { cancelAnimationFrame(raf); fallback(); }
     }
   };
@@ -296,7 +323,7 @@ function start() {
     if (!ready()) return setTimeout(go, 40);
     if (!finish()) return fallback();
     resize(); root.classList.add('live');
-    if (q.has('at')) { window.shot = (t, i) => { settle(t); fade = 1; draw(1 / (i + 1)); gl.finish(); return canvas.toDataURL('image/png'); }; return; }
+    if (q.has('at')) { window.lab = { settle, step: advance, at: () => ({ C, level, pour, stir }), draw(n, a) { fade = 1; for (let i = 0; i < n; i++) draw(a ?? 1 / (i + 1)); gl.finish(); return canvas.toDataURL('image/jpeg', 0.95); } }; return; }
     play();
   };
   go();

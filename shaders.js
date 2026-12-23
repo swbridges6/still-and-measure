@@ -9,6 +9,8 @@ precision highp int;
 out vec4 o;
 uniform vec2 uRes, uJit, uShift;
 uniform float uT, uLevel, uFoc, uPour, uSeed;
+uniform vec2 uCut;   /* the stream exists between these two heights: its leading edge and its tail */
+uniform vec3 uRip;   /* a ring from the last drop: age, strength; z = how stirred the drink still is */
 uniform vec3 uEye, uR, uU, uF;
 uniform vec4 uBub[${NB}];
 uniform vec4 uDrop[${ND}];
@@ -49,8 +51,9 @@ float wave(vec2 x){
   vec2 d=x-uHit; float r=length(d);
   float w=.0125*sin(25.*r-8.5*uT)*exp(-2.3*r)*smoothstep(.04,.22,r);
   w+=.0065*sin(14.*r-6.1*uT+2.*sin(3.*x.x+uT))*exp(-1.1*r);
-  w*=uPour;
-  w+=.0035*sin(6.3*x.x+4.1*x.y+2.1*uT)+.003*sin(-5.2*x.x+7.7*x.y-2.7*uT);
+  w*=uRip.z;
+  if(uRip.y>0.){ float q=r-.62*uRip.x; w+=uRip.y*.020*cos(30.*q)*exp(-q*q*42.)*exp(-1.5*uRip.x); }
+  w+=(.0035*sin(6.3*x.x+4.1*x.y+2.1*uT)+.003*sin(-5.2*x.x+7.7*x.y-2.7*uT))*mix(.35,1.,uRip.z);
   float R=RO-WALL+taper(uLevel);
   w+=.03*exp(-max(R-length(x),0.)*20.);
   return w;
@@ -66,7 +69,7 @@ float dStream(vec3 p){
   float a=.05+.0065*clamp(y,0.,4.);
   a+=.0042*sin(8.*p.y+13.*uT)+.0032*sin(13.7*p.y+19.*uT+1.3)+.002*sin(27.*p.y+31.*uT);
   a*=1.+.24*el;
-  a*=uPour;
+  a*=uPour*smoothstep(uCut.x,uCut.x+.30,p.y)*smoothstep(uCut.y,uCut.y-.75,p.y);
   return (r-a)*.86;
 }
 float dLiquid(vec3 p){
@@ -74,7 +77,8 @@ float dLiquid(vec3 p){
   if(abs(w)<.16) w=(p.y-uLevel-wave(p.xz))*.88; else w-=sign(w)*.06;
   float b=max(w,cavity(vec2(length(p.xz),p.y))-.025);
   if(uPour<.02||p.y<uLevel-.35) return b;
-  return smin(b,max(dStream(p),uLevel-.3-p.y),.11);
+  float on=uPour*smoothstep(uCut.x,uCut.x+.30,uLevel)*smoothstep(uCut.y,uCut.y-.75,uLevel);
+  return smin(b,max(dStream(p),uLevel-.3-p.y),.006+.104*on);
 }
 float dIce1(vec3 p,int i){
   vec3 pc=p-uIceP[i]; float far=dot(pc,pc); if(far>.64) return sqrt(far)-.60;
@@ -270,7 +274,7 @@ vec3 trace(vec3 ro,vec3 rd,float rnd){
       }
       vec2 a=cyl(ro,rd,uHit,.42,uLevel-1.15,uLevel+.05);
       a.y=min(a.y,t);
-      if(a.y>a.x&&uPour>.02){
+      if(a.y>a.x&&uRip.z>.02){
         float dt=(a.y-a.x)/6., acc=0.;
         for(int i=0;i<6;i++){
           vec3 p=ro+rd*(a.x+dt*(float(i)+rnd)); vec2 e=p.xz-uHit; float dep=uLevel-p.y;
@@ -278,7 +282,7 @@ vec3 trace(vec3 ro,vec3 rd,float rnd){
           den*=smoothstep(.42,.74,fbm(vec3(p.x*15.,p.y*9.+uT*4.2,p.z*15.)));
           acc+=den*dt;
         }
-        acc=1.-exp(-acc*17.*uPour);
+        acc=1.-exp(-acc*17.*uRip.z);
         col+=thr*acc*vec3(.70,.66,.58); thr*=1.-acc*.8;
       }
       thr*=exp(-t*vec3(.050,.028,.044));
