@@ -21,7 +21,15 @@ function fallback() {
 }
 
 const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' });
-if (gl && gl.getExtension('EXT_color_buffer_float')) start(); else fallback();
+/* graphics drawn by the processor would freeze the page, so those browsers go straight to the film */
+const software = () => {
+  const e = gl.getExtension('WEBGL_debug_renderer_info');
+  return !q.has('gl') && /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gl.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
+};
+if (gl && gl.getExtension('EXT_color_buffer_float') && !software()) start(); else fallback();
+
+/* the photograph holds until the pour is truly on screen, then dissolves into it; quick devices barely see it */
+const reveal = () => root.classList.add('live');
 
 function start() {
   gl.getExtension('OES_texture_float_linear');
@@ -294,12 +302,24 @@ function start() {
 
   /* ---------- loop, with resolution that follows the device ---------- */
   let last = 0, raf = 0, acc = 0, n = 0, ceil = 1.0, slow = 0;
+  /* a frame counts only when the graphics chip has finished it, not when it was asked for */
+  let fence = null, asked = 0, late = 0;
+  const landed = () => {
+    if (fence && gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+      gl.deleteSync(fence); fence = null;
+      if (performance.now() - asked < 150) { reset(); fade = 0; reveal(); return; }
+      late++;
+    }
+    if (late > 30 || (fence && performance.now() - asked > 1500)) { cancelAnimationFrame(raf); return fallback(); }
+    if (!fence) { fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); asked = performance.now(); gl.flush(); }
+  };
   const loop = (now) => {
     raf = requestAnimationFrame(loop);
     const dt = Math.min(0.05, (now - last) / 1000 || 0.016); const real = now - last; last = now;
     fade = Math.min(1, fade + Math.min(0.5, real / 1000 || 0.016) / 1.8);
     advance(dt * 0.82); draw(0.22);
     if (real > 0 && frame > 2) { acc += Math.min(real, 1500); n++; }
+    if (!root.classList.contains('live')) landed();
     if ((n >= 24 || acc > 1600) && !q.has('scale')) {
       const ms = acc / n; acc = n = 0;
       let next = scale;
@@ -311,8 +331,8 @@ function start() {
       else if (ms > 110 && ++slow > 1) { cancelAnimationFrame(raf); fallback(); }
     }
   };
-  const still = () => { settle(22); fade = 1; for (let i = 0; i < 16; i++) draw(1 / (i + 1)); };
-  const play = () => { if (root.classList.contains('still')) return; cancelAnimationFrame(raf); if (reduced.matches) still(); else { last = performance.now(); acc = n = 0; raf = requestAnimationFrame(loop); } };
+  const still = () => { settle(22); fade = 1; for (let i = 0; i < 16; i++) draw(1 / (i + 1)); reveal(); };
+  const play = () => { if (root.classList.contains('still')) return; cancelAnimationFrame(raf); if (reduced.matches) still(); else { last = performance.now(); acc = n = 0; fence = null; raf = requestAnimationFrame(loop); } };
 
   addEventListener('resize', () => { resize(); if (reduced.matches) still(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancelAnimationFrame(raf); else play(); });
@@ -322,8 +342,8 @@ function start() {
   const go = () => {
     if (!ready()) return setTimeout(go, 40);
     if (!finish()) return fallback();
-    resize(); root.classList.add('live');
-    if (q.has('at')) { window.lab = { settle, step: advance, at: () => ({ C, level, pour, stir }), draw(n, a) { fade = 1; for (let i = 0; i < n; i++) draw(a ?? 1 / (i + 1)); gl.finish(); return canvas.toDataURL('image/jpeg', 0.95); } }; return; }
+    resize();
+    if (q.has('at')) { reveal(); window.lab = { settle, step: advance, at: () => ({ C, level, pour, stir }), draw(n, a) { fade = 1; for (let i = 0; i < n; i++) draw(a ?? 1 / (i + 1)); gl.finish(); return canvas.toDataURL('image/jpeg', 0.95); } }; return; }
     play();
   };
   go();
