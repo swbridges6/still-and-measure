@@ -1,4 +1,4 @@
-export const NB = 96, ND = 14;
+export const NB = 96, ND = 21;
 
 export const VERT = `#version 300 es
 in vec2 a; void main(){ gl_Position = vec4(a, 0., 1.); }`;
@@ -9,14 +9,15 @@ precision highp int;
 out vec4 o;
 uniform vec2 uRes, uJit, uShift;
 uniform float uT, uLevel, uFoc, uPour, uSeed;
+float gPx, gR, gMv; /* size of a pixel at the glass; how blurred reflections must be to stay steady at that size; is this pixel moving */
 uniform vec2 uCut;   /* the stream exists between these two heights: its leading edge and its tail */
 uniform vec3 uRip;   /* a ring from the last drop: age, strength; z = how stirred the drink still is */
 uniform vec3 uEye, uR, uU, uF;
 uniform vec4 uBub[${NB}];
-uniform vec4 uDrop[${ND}];
+uniform vec4 uDrop[${ND}]; uniform float uRush; /* how fast the ice is moving */
 uniform vec3 uIceP[3]; uniform mat3 uIceM[3]; uniform vec3 uIceB[3];
 uniform vec3 uLimeP; uniform mat3 uLimeM;
-uniform vec2 uHit;
+uniform vec2 uHit; uniform vec4 uSkip; /* where the stream lands; the part left for the finer drawing */
 
 #define AIR 0
 #define GLASS 1
@@ -108,13 +109,16 @@ float map(vec3 p,int m,out int id){
 }
 float sd(vec3 p,int id){ return id==GLASS?dGlass(p):id==ICE?dIce(p):id==LIQ?dLiquid(p):dLime(p); }
 vec3 nrm(vec3 p,int id){
-  const float e=.0016; vec3 n=vec3(0);
+  /* on glass and ice, average the surface over a whole pixel: where it curves faster than that, the reflection spreads instead of flickering */
+  bool wide=id==GLASS||id==ICE; float e=wide?clamp(gPx*(id==ICE?1.3:.75),.0016,.016):.0016; vec3 n=vec3(0);
   for(int i=0;i<4;i++){ vec3 k=.5773*(2.*vec3((((i+3)>>1)&1),((i>>1)&1),(i&1))-1.); n+=k*sd(p+k*e,id); }
-  return normalize(n);
+  float l=length(n);
+  if(wide) gR=min(gR+sqrt(2.*max((id==ICE?.96:1.)-l/((id==ICE?1.24:1.3333)*e),0.)),1.1);
+  return n/l;
 }
 
 /* ---------- studio ---------- */
-float strip(float x,float c,float w,float s){ return smoothstep(w+s,w,abs(x-c)); }
+float strip(float x,float c,float w,float s){ float k=w+.5*s; return smoothstep(w+s+gR*.7,max(w-gR*.35,0.),abs(x-c))*k/(k+gR*.30); }
 vec3 env(vec3 d){
   float az=atan(d.x,-d.z), el=asin(clamp(d.y,-1.,1.));
   vec3 c=vec3(.0042,.0058,.0054);
@@ -238,7 +242,7 @@ vec2 cyl(vec3 ro,vec3 rd,vec2 c,float r,float y0,float y1){
 }
 
 vec3 trace(vec3 ro,vec3 rd,float rnd){
-  vec3 col=vec3(0),thr=vec3(1); int med=AIR; bool refl=false, wet=false; int tir=0;
+  vec3 col=vec3(0),thr=vec3(1); int med=AIR; bool refl=false, wet=false, low=false; int tir=0; float calm=1.;
   for(int ev=0;ev<13;ev++){
     float t=0.,tmax=8.; int id=-1; bool hit=false; float tTab=1e9;
     if(med==AIR){
@@ -269,7 +273,7 @@ vec3 trace(vec3 ro,vec3 rd,float rnd){
         float s=sqrt(d2), cz=sqrt(1.-d2);
         vec3 n=normalize((rd*k-oc)-rd*cz*b.w);
         float F=.025+.90*smoothstep(.52,.84,s)*smoothstep(1.,.93,s)+.25*smoothstep(.9,1.,s);
-        col+=thr*F*envT(reflect(rd,n))*.62;
+        col+=thr*F*envT(reflect(rd,n))*.62; gMv=max(gMv,.6);
         thr*=1.-F*.8;
       }
       vec2 a=cyl(ro,rd,uHit,.42,uLevel-1.15,uLevel+.05);
@@ -326,8 +330,11 @@ vec3 trace(vec3 ro,vec3 rd,float rnd){
         rd=reflect(rd,normalize(vec3(((rnd-.5)*.008+(gr-.5)*.006)*(1.-far),1.,(h21(gl_FragCoord.xy+uSeed*17.)-.5)*.014*(1.-far))));
         ro=p+vec3(0,.002,0); continue;
       }
-      col+=thr*(env(rd)+(refl&&!wet?vec3(0):bokeh(rd))+(wet?card(rd):vec3(0))); thr=vec3(0); break;
+      vec3 far=thr*(env(rd)+(refl&&!wet?vec3(0):bokeh(rd))+(wet?card(rd):vec3(0)));
+      /* light that has rattled around inside the thick base comes out even, not as sparks */
+      col+=low?far*min(1.,.55/max(max(far.r,max(far.g,far.b)),1e-4)):far; thr=vec3(0); break;
     }
+    if(id==LIQ) gMv=max(gMv,p.y>uLevel+.12?1.:uRip.z*.8);
     if(id==LIME){ col+=thr*limeShade(p,nrm(p,LIME),rd); thr=vec3(0); break; }
 
     vec3 n=nrm(p,id);
@@ -349,51 +356,70 @@ vec3 trace(vec3 ro,vec3 rd,float rnd){
       bool outer=rr>RO-WALL*.5+taper(p.y);
       if(outer){
         float cold=smoothstep(uLevel+.10,uLevel-.25,p.y)*smoothstep(FL-.05,FL+.35,p.y);
-        bd=beads(vec2(an*21.,p.y*21.),.36*cold,.08,.27);
-        if(bd.z==0.) bd=beads(vec2(an*47.+3.,p.y*47.),.42*cold,.12,.34);
-        bd.xy*=.62;
+        bd=beads(vec2(an*15.,p.y*15.),.26*cold,.10,.26);
+        bd.xy*=.50*smoothstep(.016,.006,gPx);
       } else if((nx==LIQ||med==LIQ)&&p.y<uLevel-.03&&p.y>FL+.2){
-        bd=beads(vec2(an*26.+9.,p.y*26.),.20,.07,.20);
-        if(bd.z==0.) bd=beads(vec2(an*55.,p.y*55.),.16,.10,.30);
-        bd.xy*=-.75;
+        bd=beads(vec2(an*20.+9.,p.y*20.),.15,.10,.20);
+        bd.xy*=-.55*smoothstep(.016,.006,gPx);
       }
       if(bd.z>0.){ float sg=dot(n,no)>0.?1.:-1.; n=normalize(n+sg*(T*bd.x+vec3(0,1,0)*bd.y)); if(dot(n,rd)>0.) n=normalize(n-1.05*dot(n,rd)*rd); }
     }
 
+    /* splash clinging to the ice: a clear dome that bends the light on its way in, with a wet trail above it once it runs */
+    if(id==ICE&&med==AIR){
+      float sg=dot(n,no)>0.?1.:-1.;
+      for(int i=0;i<${ND};i++){
+        vec4 b=uDrop[i]; if(b.w>=0.) continue; vec3 e=p-b.xyz; float R=-b.w*2.7; if(e.y>0.) e.y*=.5;
+        e-=no*dot(e,no); float q=length(e)/R; if(q>=1.) continue;
+        n=normalize(n+sg*e/R*.95*smoothstep(1.,.6,q)); gR=min(gR+.55*smoothstep(1.,.6,q),1.1); if(dot(n,rd)>0.) n=normalize(n-1.05*dot(n,rd)*rd);
+      }
+    }
+    if(id==GLASS&&p.y<FL+.06) low=true;
+    if(id==ICE){ low=true; gMv=max(gMv,uRush); }
+    if(ev==0&&id==GLASS&&(p.y<FL+.03||p.y>H-.07||-dot(n,rd)<.35)) calm=.3; /* rim, base and side edges stay steady whatever moves behind them */
     float eta=ior(med)/ior(nx), c=-dot(n,rd), F=fres(c,eta);
     vec3 g=dot(n,no)>0.?no:-no;
-    if(F>=.999){ rd=reflect(rd,n); ro=p+g*.0022; if(++tir>(p.y<FL+.03?1:3)){ col+=thr*mix(vec3(.030,.040,.034),vec3(.20,.21,.18),smoothstep(-.35,.5,rd.x)*.5+.5*smoothstep(.02,FL,p.y)); thr=vec3(0); break; } }
+    if(F>=.999){ if(low&&id==GLASS) gR=min(gR+.12,1.1); rd=reflect(rd,n); ro=p+g*.0022; if(++tir>(p.y<FL+.03?1:3)){ col+=thr*mix(vec3(.030,.040,.034),vec3(.20,.21,.18),smoothstep(-.35,.5,rd.x)*.5+.5*smoothstep(.02,FL,p.y)); thr=vec3(0); break; } }
     else {
       vec3 rr=reflect(rd,n);
-      if(F>.004) col+=thr*F*envT(rr)*(med==AIR?1.:.8);
-      thr*=1.-F; rd=normalize(refract(rd,n,eta)); ro=p-g*.0022; med=nx; if(nx==LIQ) wet=true;
+      if(F>.004){ vec3 e=thr*F*envT(rr)*(med==AIR?1.:.8); col+=ev<1?e:min(e,vec3(p.y<FL+.06?.32:id==ICE||med==ICE?.40:1.1)); }
+      thr*=1.-F; vec3 rf=refract(rd,n,eta); rd=dot(rf,rf)>1e-6?normalize(rf):rd; ro=p-g*.0022; med=nx; if(nx==LIQ) wet=true;
     }
     if(max(thr.x,max(thr.y,thr.z))<.015) { thr=vec3(0); break; }
   }
-  col+=thr*(envT(rd)+card(rd))*.6;
+  col+=thr*(envT(rd)+card(rd))*.6; gMv*=calm;
   return col;
 }
 void main(){
+  if(all(greaterThan(gl_FragCoord.xy,uSkip.xy))&&all(lessThan(gl_FragCoord.xy,uSkip.zw))){ o=vec4(0); return; }
   vec2 f=gl_FragCoord.xy+uJit;
   vec2 uv=(f-.5*uRes)/uRes.y*2.-uShift;
   vec3 rd=normalize(uv.x*uR+uv.y*uU+uFoc*uF);
   float rnd=h21(gl_FragCoord.xy+uSeed*31.7);
+  gPx=18.4/(uRes.y*uFoc); gR=0.; gMv=0.;
   vec3 c=trace(uEye,rd,rnd);
-  o=vec4(min(c,vec3(14.)),1.);
+  c*=min(1.,4.5/max(max(c.r,max(c.g,c.b)),1e-4));
+  /* a ray that grazes a surface exactly can come back as not-a-number, which would show as a black square */
+  if(!(dot(c,c)<1e6)) c=vec3(.030,.025,.018);
+  o=vec4(c,gMv);
 }`;
 
 export const TAA = `#version 300 es
-precision highp float; out vec4 o; uniform sampler2D uC,uH; uniform float uA; uniform vec2 uJit,uOut;
+precision highp float; out vec4 o; uniform sampler2D uC,uH,uN; uniform float uA; uniform vec2 uJit,uOut,uNr; uniform vec4 uNb,uNc;
 /* the scene is traced below output size with a moving sample position; each frame adds the detail the last one missed */
 void main(){
-  vec2 s=vec2(textureSize(uC,0)), u=gl_FragCoord.xy/uOut, x=u*s-uJit; ivec2 b=ivec2(floor(x)), m=ivec2(s)-1;
-  vec3 a=vec3(0),m1=vec3(0),m2=vec3(0); float w=0.,best=0.;
+  vec2 s=vec2(textureSize(uC,0)), u=gl_FragCoord.xy/uOut, x=u*s-uJit, y=u*uNr-uJit;
+  /* the stream and the rim have their own, finer drawing */
+  bool fine=(all(greaterThan(y,uNb.xy+2.))&&all(lessThan(y,uNb.zw-2.)))||(all(greaterThan(y,uNc.xy+2.))&&all(lessThan(y,uNc.zw-2.))); if(fine) x=y;
+  ivec2 b=ivec2(floor(x)), m=(fine?textureSize(uN,0):ivec2(s))-1;
+  vec3 a=vec3(0),m1=vec3(0),m2=vec3(0); float w=0.,best=0.,mv=0.;
   for(int j=-1;j<2;j++)for(int i=-1;i<2;i++){ ivec2 p=b+ivec2(i,j); vec2 d=vec2(p)+.5-x; float k=exp(-dot(d,d)*2.6);
-    vec3 c=texelFetch(uC,clamp(p,ivec2(0),m),0).rgb; c/=1.+max(c.r,max(c.g,c.b)); a+=c*k; w+=k; best=max(best,k); m1+=c; m2+=c*c; }
+    p=clamp(p,ivec2(0),m); vec4 q=fine?texelFetch(uN,p,0):texelFetch(uC,p,0); vec3 c=q.rgb; mv=max(mv,q.a); c/=1.+max(c.r,max(c.g,c.b)); a+=c*k; w+=k; best=max(best,k); m1+=c; m2+=c*c; }
   a/=w; m1/=9.; vec3 sd=sqrt(max(m2/9.-m1*m1,0.));
   vec3 h=texelFetch(uH,ivec2(gl_FragCoord.xy),0).rgb; h/=1.+max(h.r,max(h.g,h.b));
-  h=clamp(h,m1-1.35*sd,m1+1.35*sd);
-  vec3 c=mix(h,a,uA>=1.?1.:clamp(uA*mix(.45,1.35,best),0.,1.));
+  /* still glass keeps a long memory; the stream and the bubbles a short one */
+  float br=mix(2.6,1.35,mv); h=clamp(h,m1-br*sd,m1+br*sd);
+  vec3 c=mix(h,a,uA>=1.?1.:clamp(uA*mix(.32,1.,mv)*mix(.45,1.35,best),0.,1.));
   o=vec4(c/max(1.-max(c.r,max(c.g,c.b)),.02),1.); }`;
 
 export const BLUR = `#version 300 es
@@ -408,12 +434,13 @@ vec3 tone(vec3 x){ x*=1.12; return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0
 float h(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
 void main(){ vec2 u=gl_FragCoord.xy/uRes;
   vec2 px=1./vec2(textureSize(uC,0));
-  vec3 c=texture(uC,u).rgb;
-  vec3 b=.25*(texture(uC,u+vec2(px.x,0)).rgb+texture(uC,u-vec2(px.x,0)).rgb+texture(uC,u+vec2(0,px.y)).rgb+texture(uC,u-vec2(0,px.y)).rgb);
-  c=max(c+(c-b)*.22,0.);
+  /* a light sharpen that never goes past the neighbouring tones, so a highlight can't leave black grit beside it */
+  vec3 c=texture(uC,u).rgb, n0=texture(uC,u+vec2(px.x,0)).rgb, n1=texture(uC,u-vec2(px.x,0)).rgb, n2=texture(uC,u+vec2(0,px.y)).rgb, n3=texture(uC,u-vec2(0,px.y)).rgb;
+  vec3 b=.25*(n0+n1+n2+n3);
+  c=clamp(c+(c-b)*.22,min(c,min(min(n0,n1),min(n2,n3))),max(c,max(max(n0,n1),max(n2,n3))));
   c+=texture(uB1,u).rgb*.12+texture(uB2,u).rgb*.13;
   vec2 v=(u-uGl)*vec2(uRes.x/uRes.y,1.); c*=mix(.42,1.,exp(-dot(v,v)*.95));
   c=tone(c); c=pow(c,vec3(1./2.2));
   c=mix(c,c*c*(3.-2.*c),.22);
-  c+=(h(gl_FragCoord.xy+fract(uT)*61.)-.5)*.018;
+  c+=(h(gl_FragCoord.xy+fract(uT)*61.)-.5)*.006; /* just enough to keep the dark background from banding */
   o=vec4(c*uFade,1.); }`;

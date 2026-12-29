@@ -3,8 +3,11 @@
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; background: var(--ground); color: var(--ink); overflow: hidden; }
 body { font: 400 17px/1.4 'Jost', 'Century Gothic', sans-serif; -webkit-font-smoothing: antialiased; }
-/* the finished drink, held on screen until the pour is ready to run */
-.poster { position: fixed; inset: 0; background: url('./assets/still.webp') center / cover no-repeat; animation: glow 1s .3s ease-out both; }
+/* an empty glass, held on screen until the pour is ready to run; the finished drink only where nothing will pour */
+.poster, .full { position: fixed; inset: 0; background: url('./assets/empty.webp') 75% 50% / cover no-repeat; }
+.poster { animation: glow 1s .3s ease-out both; }
+.full { opacity: 0; transition: opacity 2.4s ease-in-out; }
+.done .full { opacity: 1; background-image: url('./assets/still.webp'); }
 .live:not(.still) .poster { animation-play-state: paused; }
 @keyframes glow { from { opacity: 0; } }
 #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity 1.4s; }
@@ -51,7 +54,7 @@ button[aria-pressed="true"] i { --a: 6px; --b: 12px; --c: 8px; animation: hum 3.
   .sound { position: relative; }
   .credit { position: absolute; right: 0; bottom: calc(100% + 4px); margin: 0; text-align: right; }
   .credit > * { display: block; } .credit > span:last-child { margin: 0; }
-  .poster { background-image: url('./assets/still-tall.webp'); background-position: center 62%; }
+  .poster, .full { background-image: url('./assets/empty-tall.webp'); background-position: center 62%; } .done .full { background-image: url('./assets/still-tall.webp'); }
 }
 @media (max-aspect-ratio: 9/10) and (max-height: 720px) { .mark { height: 42px; margin-bottom: 14px; } }
 @media (max-width: 1000px) and (min-aspect-ratio: 9/10) { .line { line-height: 1.35; } .line span { display: block; } }
@@ -59,3 +62,5 @@ button[aria-pressed="true"] i { --a: 6px; --b: 12px; --c: 8px; animation: hum 3.
 @media (max-width: 350px) { footer { font-size: 13px; letter-spacing: .14em; } .credit { bottom: auto; top: calc(100% - 11px); font-size: 12px; } .credit > *, .credit > span:last-child { display: inline; margin-left: 4px; } }
 @media (max-height: 460px) and (min-aspect-ratio: 9/10) { footer { justify-content: flex-start; gap: 30px; } footer > .sound { animation: none; } .credit { position: absolute; left: 0; bottom: calc(100% + 9px); margin: 0; } }
 @media (prefers-reduced-motion: reduce) { .mark, .word, .line, main a, footer > *, .sound i, .poster { animation: none !important; } main a, .credit, #scene { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .poster { background-image: url('./assets/still.webp'); } }
+@media (prefers-reduced-motion: reduce) and (max-aspect-ratio: 9/10) { .poster { background-image: url('./assets/still-tall.webp'); } }
